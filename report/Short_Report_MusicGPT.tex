@@ -1,0 +1,143 @@
+% Short report: MusicGPT. Build from this folder with:
+%   latexmk -pdf Short_Report_MusicGPT.tex
+% Figure 1 is drawn from ../out/mha/loss.csv and ../out/large/loss.csv.
+\documentclass[12pt,a4paper]{article}
+
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[sc]{mathpazo}
+\linespread{1.05}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{titlesec}
+\usepackage[font=small,labelfont=bf,skip=4pt]{caption}
+\usepackage{xcolor}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.55em plus 0.2em minus 0.1em}
+
+\titleformat{\section}{\large\bfseries}{\thesection.}{0.5em}{}
+\titlespacing*{\section}{0pt}{1.1em plus 0.3em minus 0.2em}{0.2em}
+
+% Chart colours: categorical slots 1-2 of the dataviz reference palette
+% (validated: colour-blind and normal-vision separation pass on white).
+\definecolor{cLarge}{HTML}{257DE0}
+\definecolor{cBase}{HTML}{F47230}
+\definecolor{ink}{HTML}{191919}
+\definecolor{inksoft}{HTML}{666666}
+\definecolor{gridline}{HTML}{E7E7E7}
+\definecolor{axisline}{HTML}{C2C2C2}
+
+\begin{document}
+
+\begin{center}
+  {\large\bfseries MusicGPT: Continuing Piano Performances with a Small GPT\par}
+  \vspace{0.3em}
+  Group Members: Tiancong WANG \& Téodore AUTULY
+\end{center}
+\vspace{-0.8em}
+
+\section{Background \& Objective}
+
+Recent AI music generation models, such as MusicGen and MusicLM, demonstrate that music generation can be formulated as a sequence modeling task, similar to natural language generation.
+
+Inspired by these approaches, our project explores a lightweight alternative based on symbolic music representation. Compared with raw audio, MIDI provides a more compact representation of musical events, reducing data storage and computational requirements.
+
+We adapt nanoGPT, a decoder-only Transformer, to learn musical patterns from MIDI token sequences and generate new piano music through autoregressive next-token prediction. We train a small baseline and a model five times larger, and compare them.
+
+\section{Music Representation}
+
+We use the MIDI portion of the MAESTRO v3.0.0 dataset, which contains 1,276 piano performances totaling approximately 199 hours, with 962 training, 137 validation and 177 test samples in the official split.
+
+MIDI represents music through discrete events, including pitch, duration, velocity and timing. Using MidiTok with REMI tokenization, we convert these musical events into sequences of token IDs, allowing nanoGPT to process music similarly to text. Each note becomes a few tokens (position in the bar, pitch, velocity, duration) from a vocabulary of 391; the training split gives about 22 million tokens.
+
+During inference, generated tokens are decoded back into MIDI files and rendered into playable WAV audio using FluidSynth.
+
+\section{Theoretical Foundations}
+
+\textbf{Next-token prediction.} The chain rule turns the probability of a sequence into one prediction per token, and training minimizes their average cross-entropy:
+\begin{equation}
+  p(x) = \prod_{t=1}^{T} p(x_t \mid x_{<t}),
+  \qquad
+  \mathcal{L} = -\frac{1}{T} \sum_{t=1}^{T} \log p_\theta(x_t \mid x_{<t}).
+\end{equation}
+The perplexity $e^{\mathcal{L}}$ counts the equally likely tokens the model hesitates between: 391 for a uniform guess, 1 for a perfect model.
+
+\textbf{Architecture.} nanoGPT is a GPT-2-style decoder-only Transformer. Each token becomes a learned vector plus a position vector; $L$ identical blocks refine these vectors with causal self-attention, which mixes information across tokens, and an MLP applied to each token, both with LayerNorm and a residual connection. A final softmax gives a probability for each of the 391 tokens.
+
+\textbf{Self-attention.} Each token emits a query, a key and a value; how well its query matches the earlier keys decides how much of each value it receives:
+\begin{equation}
+  \mathrm{Attention}(Q, K, V) = \mathrm{softmax}\!\left( \frac{Q K^{\top}}{\sqrt{d_k}} + M \right) V .
+\end{equation}
+The mask $M$ is $-\infty$ above the diagonal, so a token never sees the future and one window of $T$ tokens trains $T$ predictions at once. Several heads run in parallel, each computing $T^2$ scores, which makes long contexts expensive. To generate, we sample one token at a time, with a temperature and a top-$k$ cut.
+
+\section{Experimental Results \& Limitations}
+
+\textbf{Setup.} Both models were trained for 10,000 updates on one NVIDIA L4 GPU, keeping the checkpoint with the lowest validation loss. The larger model is five times bigger, reads twice the context and four times more tokens per update, and its training excerpts are randomly transposed to augment the data.
+
+\begin{figure}[h]
+  \centering
+  \begin{minipage}[b]{0.51\linewidth}
+    \centering
+    \begin{tikzpicture}
+      \begin{axis}[
+        width=\linewidth, height=4.7cm,
+        xmin=0, xmax=680, ymin=1.25, ymax=2.6,
+        xlabel={Training tokens (millions)}, ylabel={Loss},
+        xtick={0,200,400,600}, ytick={1.4,1.8,2.2,2.6},
+        yticklabel style={/pgf/number format/fixed,/pgf/number format/precision=1,/pgf/number format/fixed zerofill},
+        tick label style={font=\scriptsize, text=inksoft},
+        label style={font=\scriptsize, text=inksoft},
+        axis line style={axisline}, tick style={draw=none},
+        axis x line*=bottom, axis y line*=left,
+        grid=major, major grid style={gridline, line width=0.4pt},
+        clip mode=individual,
+        legend style={font=\scriptsize, draw=none, fill=white, text=ink,
+          at={(0.99,0.99)}, anchor=north east, row sep=-2pt},
+        legend cell align=left,
+      ]
+        \addplot[cBase, line width=1.1pt, line join=round]
+          table[col sep=comma, x expr=\thisrow{step}*16384/1e6, y=val_loss] {../out/mha/loss.csv};
+        \addlegendentry{Baseline, validation}
+        \addplot[cLarge, line width=1.1pt, line join=round]
+          table[col sep=comma, x expr=\thisrow{tokens}/1e6, y=val_loss] {../out/large/loss.csv};
+        \addlegendentry{Larger, validation}
+        \addplot[cLarge, line width=1.1pt, dashed, line join=round]
+          table[col sep=comma, x expr=\thisrow{tokens}/1e6, y=train_loss] {../out/large/loss.csv};
+        \addlegendentry{Larger, training}
+        % direct labels, in text ink beside each line
+        \node[font=\scriptsize, text=ink, anchor=west] at (axis cs:172,1.87) {baseline};
+        \node[font=\scriptsize, text=ink, anchor=south east] at (axis cs:660,1.575) {larger, validation};
+        \node[font=\scriptsize, text=ink, anchor=south east] at (axis cs:660,1.37) {larger, training};
+      \end{axis}
+    \end{tikzpicture}
+    \caption{Loss during training.}
+  \end{minipage}\hfill
+  \begin{minipage}[b]{0.47\linewidth}
+    \centering\small
+    \setlength{\tabcolsep}{3.5pt}
+    \begin{tabular}{@{}lrrr@{}}
+      \toprule
+                        & Random      & Baseline    & Larger \\
+      \midrule
+      Parameters        & 5.1M        & 5.1M        & 26.4M \\
+      Layers $\times$ width & $6{\times}256$ & $6{\times}256$ & $8{\times}512$ \\
+      Context           & 1,024       & 1,024       & 2,048 \\
+      Perplexity        & 401         & 5.94        & 4.27 \\
+      \bottomrule
+    \end{tabular}
+    \vspace{2.6em}
+    \captionof{table}{Models and test perplexity.}
+  \end{minipage}
+\end{figure}
+
+\textbf{Results.} The larger model lowers test perplexity from 5.94 to 4.27 and is better on every one of the 177 test performances. With only the baseline's 1,024-token context it stays almost as good, so the gain comes from size, data and augmentation, not from the longer context. Most of the gain is on pitch: the correct pitch is now the model's first choice about half the time, against under a third for the baseline, while velocity (how hard a key is struck) barely improves. One attention head even learned on its own to look at the latest position token, i.e.\ where the next note falls in the bar.
+
+\textbf{Generation.} Continuing the first 16 seconds of test performances, the larger model stays closer to the opening's key but leaves more silent beats and varies pitch less; overall its samples are slightly further from the real music than the baseline's, so a lower loss does not guarantee better music.
+
+\textbf{Limitations.} MAESTRO is small and contains only solo classical piano, and the larger model's validation loss levels off while its training loss keeps falling (Figure~1): more data would help more than longer training. Timing is rounded to a grid, the context (under a minute) is too short for a piece's overall form, and we ran no listening test. Next steps: relative position encodings as in the Music Transformer, more data and a blind listening study.
+
+\end{document}
